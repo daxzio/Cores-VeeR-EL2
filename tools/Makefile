@@ -27,14 +27,15 @@ TEST_CFLAGS = -g -gdwarf -O3 -funroll-all-loops
 ABI = -mabi=ilp32
 LD_ABI = $(ABI) -march=rv32imac
 
-TB_EXTRA_ARGS ?= --test-halt
+TB_EXTRA_ARGS ?= +test_halt
 
+DUMP_NAME ?= sim
 # can be fst, vcd or saif
 TRACE_FORMAT ?= vcd
 ifeq ($(TRACE_FORMAT),vcd)
 	TRACE_FLAG = --trace
 else ifeq ($(TRACE_FORMAT),fst)
-	TRACE_FLAG = --trace-fst
+	TRACE_FLAG = --trace --trace-fst
 else ifeq ($(TRACE_FORMAT),saif)
 	TRACE_FLAG = --trace-saif
 else
@@ -198,6 +199,13 @@ VPATH = $(TEST_DIR) $(BUILD_DIR) $(TBDIR)
 
 -include $(TEST_DIR)/$(TEST).mki
 
+# Dhrystone iteration count is configurable only for TEST=dhry.
+DHRY_RUNS ?= 1000
+ifeq ($(TEST),dhry)
+  TEST_CFLAGS += -DDHRY_RUNS=$(DHRY_RUNS)
+endif
+
+
 # Testbench DPI sources
 TB_DPI_SRCS = jtagdpi/jtagdpi.c \
               tcp_server/tcp_server.c
@@ -209,7 +217,7 @@ CFLAGS += $(TB_DPI_INCS)
 TB_DPI_SRCS := $(addprefix $(TBDIR)/,$(TB_DPI_SRCS))
 
 # Testbench sources
-TB_VERILATOR_SRCS = $(TBDIR)/test_tb_top.cpp $(TB_DPI_SRCS)
+TB_VERILATOR_SRCS = $(TB_DPI_SRCS)
 
 TBFILES = $(TBDIR)/tb_top_if.sv \
           $(TBDIR)/tb_top_pkg.sv \
@@ -270,12 +278,10 @@ ${BUILD_DIR}/defines.h:
 
 ifeq ($(TMR_TB),0)
 verilator-build: ${TBFILES} ${BUILD_DIR}/defines.h $(TB_VERILATOR_SRCS)
-	$(VERILATOR) --cc -CFLAGS "${CFLAGS} ${GATELEVEL_CFLAGS}" --coverage-max-width 20000 $(defines) $(FCOV_DEFINES) \
+	$(VERILATOR) --binary --build --cc -CFLAGS "${CFLAGS} ${GATELEVEL_CFLAGS}" --coverage-max-width 20000 $(defines) $(FCOV_DEFINES) \
 	  $(includes) -I${RV_ROOT}/testbench -f $(DUT_FILELIST) $(DUT_DEFINE) $(DUT_NETLIST) $(ASAP7_CELL_MODELS) --timescale $(TIMESCALE) \
 	  $(VERILATOR_SKIP_WARNINGS) $(VERILATOR_EXTRA_ARGS) ${TB_SILENT_FAIL} ${TBFILES} --top-module tb_top \
-	  -exe $(TB_VERILATOR_SRCS) --autoflush --timing --assert $(VERILATOR_DEBUG) $(VERILATOR_COVERAGE) -fno-table
-	cp ${RV_ROOT}/testbench/test_tb_top.cpp obj_dir/
-	$(MAKE) -e -C obj_dir/ -f Vtb_top.mk $(VERILATOR_MAKE_FLAGS) -j$(shell nproc)
+	  $(TB_VERILATOR_SRCS) --autoflush --timing --assert $(VERILATOR_DEBUG) $(VERILATOR_COVERAGE) -fno-table
 	touch verilator-build
 endif
 
@@ -313,16 +319,11 @@ riviera-build: ${TBFILES} ${BUILD_DIR}/defines.h
 
 ifeq ($(TMR_TB),0)
 verilator: program.hex verilator-build
-	# FIXME: Assuming here that either begin_signature or end_signature implies
-	# that both symbols are present.
-	grep -E "(begin|end)_signature" $(TEST).sym >/dev/null 2>&1; \
-	if [ $$? -eq 0 ]; then \
-		BEG=`grep "begin_signature" $(TEST).sym | cut -d\  -f 1`;\
-		END=`grep "end_signature"   $(TEST).sym | cut -d\  -f 1`;\
-		./obj_dir/Vtb_top ${TB_EXTRA_ARGS} --mem-signature $${BEG} $${END}; \
-	else \
-		./obj_dir/Vtb_top ${TB_EXTRA_ARGS}; \
-	fi
+	# Only C/asm tests produce $(TEST).sym (not Zephyr or canned hex), and
+	# tb_top stops if +symbols names a missing file, so pass it only if present.
+	./obj_dir/Vtb_top ${TB_EXTRA_ARGS} \
+		+program_hex=program.hex $$(test -f $(TEST).sym && echo +symbols=$(TEST).sym) \
+		+trace=$(DUMP_NAME).$(TRACE_FORMAT)
 endif
 
 irun: program.hex irun-build
