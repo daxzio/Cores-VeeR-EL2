@@ -3,6 +3,10 @@ name: Regression tests cache waypack
 on:
   workflow_call:
     inputs:
+      rotation:
+        description: "Rotation bucket of the tests to run (<bucket>/<number of buckets>), all tests if empty"
+        type: string
+        default: ""
       waypack:
         required: true
         type: number
@@ -18,6 +22,7 @@ defaults:
     shell: bash
 
 env:
+  ROTATION: ${{ inputs.rotation }}
   WAYPACK: ${{ inputs.waypack }}
   NUM_WAYS: ${{ inputs.num_ways }}
 
@@ -33,23 +38,25 @@ jobs:
       - name: Select tests
         id: select
         run: |
-          echo "tests=$(python3 .github/scripts/select_pr_tests.py \
+          echo "tests=$(python3 .github/scripts/select_tests.py \
             '${{ github.event_name }}' '${{ github.event.pull_request.head.sha || github.sha }}' 4 \
             'hello_world,hello_world_dccm,hello_world_iccm,cmark,cmark_dccm,cmark_iccm,dhry,ecc,ecc_threshold,csr_misa,csr_access,csr_mstatus,csr_mseccfg,modesw,insns,irq,perf_counters,pmp,pmp_csr_sync,pmp_random,write_unaligned,icache,icache_ecc,bitmanip,read_after_read' \
             'pmp_random')" | tee -a $GITHUB_OUTPUT
       - name: Select custom tests
         id: select-custom
         run: |
-          echo "tests=$(python3 .github/scripts/select_pr_tests.py \
+          echo "tests=$(python3 .github/scripts/select_tests.py \
             '${{ github.event_name }}' '${{ github.event.pull_request.head.sha || github.sha }}-custom' 4 \
             'hello_world,hello_world_dccm,hello_world_iccm,cmark,cmark_dccm,cmark_iccm,dhry,ecc,ecc_threshold,csr_misa,csr_access,csr_mstatus,csr_mseccfg,modesw,insns,irq,perf_counters,pmp,pmp_csr_sync,write_unaligned,icache,icache_ecc,bitmanip,read_after_read')" | tee -a $GITHUB_OUTPUT
 
   regression-tests:
     name: Regression tests
     needs: [generate-matrix]
+    if: needs.generate-matrix.outputs.tests != '[]'
     runs-on: ubuntu-24.04
     container: ghcr.io/antmicro/cores-veer-el2:20261118
     strategy:
+      fail-fast: false
       matrix:
         bus: ["axi", "ahb"]
         test: ${{ fromJSON(needs.generate-matrix.outputs.tests) }}
@@ -135,11 +142,12 @@ jobs:
 
   custom-regression-tests:
     name: Custom regression tests
-    if: inputs.run_custom
+    if: inputs.run_custom && needs.generate-matrix.outputs.custom_tests != '[]'
     needs: [generate-matrix]
     runs-on: [ self-hosted, Linux, X64, gcp-custom-runners ]
     container: antmicro/centos-dev-tools
     strategy:
+      fail-fast: false
       matrix:
         bus: ["axi", "ahb"]
         test: ${{ fromJSON(needs.generate-matrix.outputs.custom_tests) }}

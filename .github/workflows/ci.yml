@@ -33,6 +33,41 @@ jobs:
             echo "PR from external fork ($HEAD_REPO_OWNER). Custom CI checks will be skipped."
           fi
 
+  Rotation:
+    name: Select test rotation bucket
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+    outputs:
+      rotation: ${{ steps.select.outputs.rotation }}
+      cycle_end: ${{ steps.select.outputs.cycle_end }}
+      coverage_run_ids: ${{ steps.select.outputs.coverage_run_ids }}
+    steps:
+      # Pushes and nightly builds of a day run one of BUCKETS parts of the tests, the coverage of the
+      # whole cycle is merged on its last day from the latest run of every day.
+      - name: Select bucket
+        id: select
+        if: github.event_name == 'push' || github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUCKETS: 5
+        run: |
+          day() { echo $(( $(date -u -d "$1" +%s) / 86400 )); }
+          today=$(day "$(gh api repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID --jq .created_at)")
+          bucket=$(( today % BUCKETS ))
+          echo "rotation=$bucket/$BUCKETS" | tee -a $GITHUB_OUTPUT
+          if [ $bucket -eq $(( BUCKETS - 1 )) ]; then
+            echo "cycle_end=true" | tee -a $GITHUB_OUTPUT
+            since=$(date -u -d "@$(( (today - bucket) * 86400 ))" +%FT%TZ)
+            ids=$(gh api --paginate -X GET repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs \
+                -f branch=main -f "created=>=$since" -f per_page=100 \
+                --jq '.workflow_runs[] | select((.event == "push" or .event == "schedule") and .conclusion != "cancelled") | "\(.created_at) \(.id)"' \
+              | sort | while read created id; do echo "$(day $created) $id"; done \
+              | awk -v today=$today '$1 < today { last[$1] = $2 } END { for (d in last) print d, last[d] }' \
+              | sort -n | cut -d' ' -f2 | xargs)
+            echo "coverage_run_ids=$ids $GITHUB_RUN_ID" | tee -a $GITHUB_OUTPUT
+          fi
+
   Detect-Changes:
     name: Detect changed paths
     runs-on: ubuntu-24.04
@@ -53,18 +88,20 @@ jobs:
 
   Test-DCLS:
     name: Test-DCLS-Regression
-    needs: [Check-PR-Origin, Detect-Changes]
+    needs: [Check-PR-Origin, Detect-Changes, Rotation]
     if: needs.Detect-Changes.outputs.code_changed == 'true'
     uses: ./.github/workflows/test-regression-dcls.yml
     with:
+      rotation: ${{ needs.Rotation.outputs.rotation }}
       run_custom: ${{ needs.Check-PR-Origin.outputs.is_internal == 'true' }}
 
   Test-TMR:
     name: Test-TMR-Regression
-    needs: [Check-PR-Origin, Detect-Changes]
+    needs: [Check-PR-Origin, Detect-Changes, Rotation]
     if: needs.Detect-Changes.outputs.code_changed == 'true'
     uses: ./.github/workflows/test-regression-tmr.yml
     with:
+      rotation: ${{ needs.Rotation.outputs.rotation }}
       run_custom: ${{ needs.Check-PR-Origin.outputs.is_internal == 'true' }}
 
   Test-Bazel-Rules-HDL:
@@ -114,50 +151,55 @@ jobs:
 
   Test-Regression-Cache-Waypack-0-num-ways-2:
     name: Test-Regression Cache Waypack 0 Num Ways 2
-    needs: [Check-PR-Origin, Detect-Changes]
+    needs: [Check-PR-Origin, Detect-Changes, Rotation]
     if: needs.Detect-Changes.outputs.code_changed == 'true'
     uses: ./.github/workflows/test-regression-cache-waypack.yml
     with:
+      rotation: ${{ needs.Rotation.outputs.rotation }}
       waypack: 0
       num_ways: 2
       run_custom: ${{ needs.Check-PR-Origin.outputs.is_internal == 'true' }}
 
   Test-Regression-Cache-Waypack-0-num-ways-4:
     name: Test-Regression Cache Waypack 0 Num Ways 4
-    needs: [Check-PR-Origin, Detect-Changes]
+    needs: [Check-PR-Origin, Detect-Changes, Rotation]
     if: needs.Detect-Changes.outputs.code_changed == 'true'
     uses: ./.github/workflows/test-regression-cache-waypack.yml
     with:
+      rotation: ${{ needs.Rotation.outputs.rotation }}
       waypack: 0
       num_ways: 4
       run_custom: ${{ needs.Check-PR-Origin.outputs.is_internal == 'true' }}
 
   Test-Regression-Cache-Waypack-1-num-ways-2:
     name: Test-Regression Cache Waypack 1 Num Ways 2
-    needs: [Check-PR-Origin, Detect-Changes]
+    needs: [Check-PR-Origin, Detect-Changes, Rotation]
     if: needs.Detect-Changes.outputs.code_changed == 'true'
     uses: ./.github/workflows/test-regression-cache-waypack.yml
     with:
+      rotation: ${{ needs.Rotation.outputs.rotation }}
       waypack: 1
       num_ways: 2
       run_custom: ${{ needs.Check-PR-Origin.outputs.is_internal == 'true' }}
 
   Test-Regression-Cache-Waypack-1-num-ways-4:
     name: Test-Regression Cache Waypack 1 Num Ways 4
-    needs: [Check-PR-Origin, Detect-Changes]
+    needs: [Check-PR-Origin, Detect-Changes, Rotation]
     if: needs.Detect-Changes.outputs.code_changed == 'true'
     uses: ./.github/workflows/test-regression-cache-waypack.yml
     with:
+      rotation: ${{ needs.Rotation.outputs.rotation }}
       waypack: 1
       num_ways: 4
       run_custom: ${{ needs.Check-PR-Origin.outputs.is_internal == 'true' }}
 
   Test-Exceptions-Regression:
     name: Test-Exceptions-Regression
-    needs: [Check-PR-Origin, Detect-Changes]
+    needs: [Check-PR-Origin, Detect-Changes, Rotation]
     if: needs.Detect-Changes.outputs.code_changed == 'true'
     uses: ./.github/workflows/test-regression-exceptions.yml
     with:
+      rotation: ${{ needs.Rotation.outputs.rotation }}
       run_custom: ${{ needs.Check-PR-Origin.outputs.is_internal == 'true' }}
 
   Test-Verification:
@@ -170,18 +212,20 @@ jobs:
 
   Test-Microarchitectural:
     name: Test-Microarchitectural
-    needs: [Check-PR-Origin, Detect-Changes]
+    needs: [Check-PR-Origin, Detect-Changes, Rotation]
     if: needs.Detect-Changes.outputs.code_changed == 'true'
     uses: ./.github/workflows/test-uarch.yml
     with:
+      rotation: ${{ needs.Rotation.outputs.rotation }}
       run_custom: ${{ needs.Check-PR-Origin.outputs.is_internal == 'true' }}
 
   Test-RISCV-DV:
     name: Test-RISCV-DV
-    needs: [Check-PR-Origin, Detect-Changes]
+    needs: [Check-PR-Origin, Detect-Changes, Rotation]
     if: needs.Detect-Changes.outputs.code_changed == 'true'
     uses: ./.github/workflows/test-riscv-dv.yml
     with:
+      rotation: ${{ needs.Rotation.outputs.rotation }}
       run_custom: ${{ needs.Check-PR-Origin.outputs.is_internal == 'true' }}
 
   Test-RISCOF:
@@ -218,9 +262,10 @@ jobs:
 
   Report-Coverage:
     name: Report-Coverage
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'workflow_dispatch' || needs.Rotation.outputs.cycle_end == 'true'
     needs: [
       Check-PR-Origin,
+      Rotation,
       Test-DCLS,
       Test-Regression-Cache-Waypack-0-num-ways-2,
       Test-Regression-Cache-Waypack-0-num-ways-4,
@@ -233,9 +278,73 @@ jobs:
       Test-RISCOF,
       Test-OpenOCD
     ]
+    permissions:
+      actions: read
+      contents: read
     uses: ./.github/workflows/report-coverage.yml
     with:
       run_custom: ${{ needs.Check-PR-Origin.outputs.is_internal == 'true' }}
+      coverage_run_ids: ${{ needs.Rotation.outputs.coverage_run_ids }}
+
+  Test-Status:
+    name: Collect test status
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+    needs: [
+      Test-DCLS,
+      Test-TMR,
+      Test-Regression-Cache-Waypack-0-num-ways-2,
+      Test-Regression-Cache-Waypack-0-num-ways-4,
+      Test-Regression-Cache-Waypack-1-num-ways-2,
+      Test-Regression-Cache-Waypack-1-num-ways-4,
+      Test-Exceptions-Regression,
+      Test-Verification,
+      Test-Microarchitectural,
+      Test-RISCV-DV,
+      Test-RISCOF,
+      Test-UVM,
+      Test-Renode,
+      Test-Zephyr,
+      Test-OpenOCD
+    ]
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+    steps:
+      # jobs.<workflow>.<job>: {status, url, duration} of every finished test job, '.' is the dashboard's path separator
+      - name: Collect job results
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir veer_el2_tests_tests
+          gh api --paginate -X GET repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs -f per_page=100 --jq '.jobs[]' \
+            | jq -s '
+              map(select((.name | startswith("Test-")) and (.name | test(" / (Generate|Select|Lint) ") | not)
+                and (.conclusion | IN("success", "failure", "cancelled"))))
+              | {units: {duration: "s"}, jobs: (reduce .[] as $job ({}; setpath($job.name | split(" / ") | map(gsub("\\."; "_"));
+                  {status: {success: "passed", failure: "failed", cancelled: "canceled"}[$job.conclusion], url: $job.html_url,
+                   duration: (($job.completed_at | fromdate) - ($job.started_at | fromdate))})))}
+            ' > veer_el2_tests_tests/tests_report.json
+          jq -r 'if [.. | .status? | select(. == "failed")] != [] then "failure" else "success" end' \
+            veer_el2_tests_tests/tests_report.json | tee veer_el2_tests_tests/job_status
+
+      - name: Upload test status
+        uses: actions/upload-artifact@v4
+        with:
+          name: veer_el2_tests_tests
+          path: veer_el2_tests_tests
+
+  Tests-Dashboard:
+    name: Tests-Dashboard
+    # After the webpage deployment, both deploy to gh-pages
+    needs: [Test-Status, Publish-to-GH-Pages]
+    if: ${{ !cancelled() && needs.Test-Status.result == 'success' }}
+    permissions:
+      contents: write
+      pull-requests: read
+    uses: ./.github/workflows/metrics-dashboard.yml
+    with:
+      dashboard: tests_dashboard
+      artifacts: veer_el2_tests_
 
   Upload-PR-Info:
     name: Upload PR info
@@ -267,6 +376,11 @@ jobs:
       contents: write
     name: Publish-to-GH-Pages
     needs: [Check-PR-Origin, Report-Coverage, Build-Docs]
+    # Docs are published on every run, coverage only when it's merged at the end of a rotation cycle
+    if: >-
+      !cancelled() && github.event_name != 'pull_request' &&
+      needs.Build-Docs.result == 'success' && needs.Report-Coverage.result != 'failure'
     uses: ./.github/workflows/publish-webpage.yml
     with:
       run_custom: ${{ needs.Check-PR-Origin.outputs.is_internal == 'true' }}
+      coverage: ${{ needs.Report-Coverage.result == 'success' }}
