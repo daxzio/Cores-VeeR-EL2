@@ -106,6 +106,15 @@ jobs:
       rotation: ${{ needs.Rotation.outputs.rotation }}
       run_custom: ${{ needs.Check-PR-Origin.outputs.is_internal == 'true' }}
 
+  Test-TMR-Faultergeist:
+    name: Test-TMR-Faultergeist-Campaign
+    needs: [Detect-Changes, Rotation]
+    if: >-
+      needs.Detect-Changes.outputs.code_changed == 'true'
+    uses: ./.github/workflows/test-tmr-faultergeist.yml
+    with:
+      rotation: ${{ needs.Rotation.outputs.rotation }}
+
   Test-Bazel-Rules-HDL:
     name: Test-Bazel-Rules-HDL-Flow
     if: github.event_name == 'schedule'
