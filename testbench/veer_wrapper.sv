@@ -370,6 +370,7 @@ module veer_wrapper
     output el2_mubi_pkg::el2_mubi_t tmr_core_fault_1,
     output el2_mubi_pkg::el2_mubi_t tmr_core_fault_2,
 
+    input  el2_mubi_pkg::el2_mubi_t tmr_recovery_init,
     input  el2_mubi_pkg::el2_mubi_t core_active_0,
     input  el2_mubi_pkg::el2_mubi_t core_active_1,
     input  el2_mubi_pkg::el2_mubi_t core_active_2,

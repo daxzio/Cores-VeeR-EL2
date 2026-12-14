@@ -12,6 +12,7 @@ import el2_tmr_pkg::*;
 // ============================================================================
 
 el2_mubi_t tmr_fatal;
+el2_mubi_t tmr_recovery_init;
 el2_mubi_t tmr_recovery_pending;
 el2_mubi_t tmr_recovery_fault;
 el2_mubi_t tmr_core_fault[3];
@@ -33,7 +34,10 @@ logic                       debug_brkpt_status;
 
 el2_mem_if el2_mem_export ();
 
-`define VEER rvtop_wrapper.rvtop.tmr_complex.cores[0].veer
+`define VEER0 rvtop_wrapper.rvtop.tmr_complex.cores[0].veer
+`define VEER `VEER0
+`define VEER1 rvtop_wrapper.rvtop.tmr_complex.cores[1].veer
+`define VEER2 rvtop_wrapper.rvtop.tmr_complex.cores[2].veer
 `define DEC  `VEER.dec
 
 `define TMR_COMPLEX rvtop_wrapper.rvtop.tmr_complex
@@ -2572,6 +2576,7 @@ veer_wrapper rvtop_wrapper (
     .dmi_active             (),
 
     .tmr_fatal              (tmr_fatal),
+    .tmr_recovery_init      (tmr_recovery_init),
     .tmr_recovery_pending   (tmr_recovery_pending),
     .tmr_recovery_fault     (tmr_recovery_fault),
     .tmr_core_fault_0       (tmr_core_fault[0]),
@@ -2891,6 +2896,54 @@ always @(negedge core_clk) begin
   end
 end
 
+always @(negedge core_clk) begin
+  if (mailbox_write && mailbox_data[7:0] == 8'hB2) begin
+    $display("[%0t] Waiting for recovery pending to deassert", $time);
+    wait (tmr_recovery_pending == el2_mubi_pkg::El2MuBiFalse);
+    $display("[%0t] Initiate manual recovery sequence", $time);
+    tmr_recovery_init <= el2_mubi_pkg::El2MuBiTrue;
+    wait ((`TMR_COMPLEX.tmr_fault_clr == el2_mubi_pkg::El2MuBiTrue) || (tmr_recovery_fault == el2_mubi_pkg::El2MuBiTrue));
+    $display("[%0t] Disable manual recovery sequence", $time);
+    tmr_recovery_init <= el2_mubi_pkg::El2MuBiFalse;
+  end
+end
+
+for (genvar i = 1; i < 32; i++) begin
+  always @(negedge core_clk) begin
+    if (mailbox_write && mailbox_data[7:0] == 8'hB3 && mailbox_data[15:8] == i) begin
+      `VEER0.dec.arf.gpr[i].gprff.gen_ff.genblock.dff.dout = $urandom();
+      `VEER1.dec.arf.gpr[i].gprff.gen_ff.genblock.dff.dout = $urandom();
+      `VEER2.dec.arf.gpr[i].gprff.gen_ff.genblock.dff.dout = $urandom();
+    end
+  end
+end
+
+// TMR Recovery Count register
+// Must be in sync with tmr.c test
+localparam bit [31:0] TMR_CNT_ADDR= 32'hD058_0100;
+
+logic [31:0] tmr_cnt_reg;
+logic        tmr_recovery_pending_q;
+
+initial begin
+  tmr_cnt_reg = '0;
+  tmr_recovery_pending_q = '0;
+end
+
+always @(posedge core_clk) begin
+  tmr_recovery_pending_q <= tmr_recovery_pending;
+
+  if (tmr_recovery_pending_q & ~tmr_recovery_pending)
+    tmr_cnt_reg <= tmr_cnt_reg + 1;
+end
+
+always @(posedge core_clk) begin
+    lmem.mem[TMR_CNT_ADDR + 0] = tmr_cnt_reg[ 7: 0];
+    lmem.mem[TMR_CNT_ADDR + 1] = tmr_cnt_reg[15: 8];
+    lmem.mem[TMR_CNT_ADDR + 2] = tmr_cnt_reg[23:16];
+    lmem.mem[TMR_CNT_ADDR + 3] = tmr_cnt_reg[31:24];
+end
+
 // End of test monitor
 int expect_fatal, got_fatal;
 std::process veer_upset_thread, tmr_upset_thread;
@@ -3065,10 +3118,6 @@ end
 // Randomly injects upsets to core GPRs. To enable run simulation with
 // "+upsets" plusarg. Upset intervals are counted in clock cycles.
 
-`define TMR rvtop_wrapper.rvtop.tmr_complex
-`define VEER0 `TMR.cores[0].veer
-`define VEER1 `TMR.cores[1].veer
-`define VEER2 `TMR.cores[2].veer
 
 task veer_upsetter();
 
@@ -3298,7 +3347,7 @@ endtask
 task inject_fault(int fault_id, logic [8:0] fsm_state);
   int rand_bit;
 
-  while (`TMR.el2_tmr_recovery_fsm_u.recovery_state != fsm_state) begin
+  while (`TMR_COMPLEX.el2_tmr_recovery_fsm_u.recovery_state != fsm_state) begin
     @(negedge core_clk);
   end
 
@@ -3306,6 +3355,35 @@ task inject_fault(int fault_id, logic [8:0] fsm_state);
     `include "tmr_fault_targets.svh"
     default: $fatal(0, "Unknown fault id %0d", fault_id);
   endcase
+endtask
+
+task ext_tmr_trig();
+  integer delay;
+
+  forever begin
+    $display("[%0t] Deasserting manual TMR trigger", $time);
+    if (mubi_check_true(tmr_recovery_init))
+      tmr_recovery_init = el2_mubi_pkg::El2MuBiFalse;
+
+    @(posedge core_clk);
+
+    if (mubi_check_false(tmr_recovery_pending)) begin
+      // Get a random delay so the external trigger is issued with a test
+      // program is running
+      delay = 10000 + $urandom() % 5000;
+      repeat (delay) @(posedge core_clk);
+
+      $display("[%0t] Asserting manual TMR trigger", $time);
+      tmr_recovery_init = el2_mubi_pkg::El2MuBiTrue;
+      while (mubi_check_false(tmr_recovery_pending)) @(posedge core_clk);
+
+      // Deassert external trigger during recovery sequence
+      // Make sure it happens while the recovery is still ongoing
+      // In most tests recovery takes around 400 cycles
+      delay = $urandom() % 200;
+      repeat (delay) @(posedge core_clk);
+    end
+  end
 endtask
 
 initial begin
@@ -3335,6 +3413,12 @@ initial begin
 
   if ($test$plusargs("expect_fatal")) begin
     expect_fatal = 1;
+  end
+
+  if ($test$plusargs("ext_tmr_trig")) begin
+    fork
+      ext_tmr_trig();
+    join_none
   end
 end
 
