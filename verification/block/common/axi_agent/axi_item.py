@@ -25,6 +25,7 @@ __all__ = [
     "AxiReadTransaction",
     "AxiTransactionType",
     "AxiTransaction",
+    "AxiAnomaly",
 ]
 
 # ==============================================================================
@@ -72,6 +73,8 @@ class AxiWriteTransaction(uvm_sequence_item):
         self.aw = None
         self.w = []
         self.b = None
+        # Set when the transaction never completed and was flushed at reset
+        self.incomplete = False
 
     def __eq__(self, other):
         if not isinstance(other, self.__class__):
@@ -83,6 +86,8 @@ class AxiWriteTransaction(uvm_sequence_item):
         lines = [str(self.aw)]
         lines += [str(w) for w in self.w]
         lines += [str(self.b)]
+        if self.incomplete:
+            lines += ["(incomplete)"]
         return "\n".join(lines)
 
 
@@ -92,6 +97,8 @@ class AxiReadTransaction(uvm_sequence_item):
         super().__init__(name)
         self.ar = None
         self.r = []
+        # Set when the transaction never completed and was flushed at reset
+        self.incomplete = False
 
     def __eq__(self, other):
         if not isinstance(other, self.__class__):
@@ -102,7 +109,26 @@ class AxiReadTransaction(uvm_sequence_item):
     def __str__(self):
         lines = [str(self.ar)]
         lines += [str(r) for r in self.r]
+        if self.incomplete:
+            lines += ["(incomplete)"]
         return "\n".join(lines)
+
+
+class AxiAnomaly(uvm_sequence_item):
+    """
+    An irregularity seen by a bus monitor: a response beat with no matching
+    pending transaction ("orphan") or a transaction which never completed and
+    was flushed at reset ("incomplete")
+    """
+
+    def __init__(self, timestamp, kind, text, name="AxiAnomaly"):
+        super().__init__(name)
+        self.timestamp = timestamp
+        self.kind = kind
+        self.text = text
+
+    def __str__(self):
+        return f"{self.kind} @ {self.timestamp}ps: {self.text}"
 
 
 # ==============================================================================
