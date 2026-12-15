@@ -19,6 +19,7 @@ class TestSequence(uvm_sequence):
     """
     Enable exactly 2 random inputs. Drive the same value to them. Occassionaly
     do an upsed by driving one of the enable inputs with a different value.
+    As the correct value can't be determined, the upset is a critical fault.
     """
 
     def __init__(self, name):
@@ -62,4 +63,4 @@ class TestSequence(uvm_sequence):
 @test()
 class TestDetection(BaseTest):
     def __init__(self, name, parent):
-        super().__init__(name, parent, TestSequence)
+        super().__init__(name, parent, TestSequence, BaseScoreboard)
