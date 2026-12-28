@@ -1145,12 +1145,17 @@ module el2_tmr_complex
     .clr_i(tmr_fault_clr)
   );
 
+  // Recovery needs a majority, so it stays idle unless all 3 cores are active
   assign fsm_external_flag = mubi_and(tmr_mode, mubi_or(recovery_request, mubi_invalid_to_true(tmr_fault)));
 
   //-------------------------------------------------------------------
 
-  // I/O inhibit signals
+  // I/O inhibit signals. Outputs are inhibited during recovery and, to make
+  // the complex fail-silent, permanently after a fatal fault
+  el2_mubi_pkg::el2_mubi_t recovery_output_inhibit;
   el2_mubi_pkg::el2_mubi_t tmr_output_inhibit;
+
+  assign tmr_output_inhibit = mubi_or(recovery_output_inhibit, tmr_fatal);
 
   el2_mubi_pkg::el2_mubi_t axi_output_inhibit;
   el2_mubi_pkg::el2_mubi_t dccm_output_inhibit;
@@ -1216,8 +1221,45 @@ module el2_tmr_complex
       .*
   );
   el2_tmr_complex_clk el2_tmr_complex_clk_u(.*);
-  el2_tmr_exec_ctrl el2_tmr_exec_ctrl_u (.*);
-  el2_tmr_misc el2_tmr_misc_u (.*);
+  // Synchronize async inputs once, in 3 voted copies, so that all cores see
+  // them change in the same cycle
+  logic [6:0] async_in_sync[3];
+  logic       nmi_int_sync;
+  logic       timer_int_sync;
+  logic       soft_int_sync;
+  logic       i_cpu_halt_req_sync;
+  logic       i_cpu_run_req_sync;
+  logic       mpc_debug_halt_req_sync;
+  logic       mpc_debug_run_req_sync;
+
+  for (genvar i=0; i<3; i++) begin : async_in
+    rvsyncss #(7) syncro_ff (
+      .clk  (clk),
+      .rst_l(rst_l),
+      .din  ({nmi_int, timer_int, soft_int, i_cpu_halt_req, i_cpu_run_req, mpc_debug_halt_req, mpc_debug_run_req}),
+      .dout (async_in_sync[i])
+    );
+  end
+
+  rvtmr #(7) async_in_voter (
+    .I(async_in_sync),
+    .O({nmi_int_sync, timer_int_sync, soft_int_sync, i_cpu_halt_req_sync, i_cpu_run_req_sync,
+        mpc_debug_halt_req_sync, mpc_debug_run_req_sync})
+  );
+
+  el2_tmr_exec_ctrl el2_tmr_exec_ctrl_u (
+    .*,
+    .i_cpu_halt_req    (i_cpu_halt_req_sync),
+    .i_cpu_run_req     (i_cpu_run_req_sync),
+    .mpc_debug_halt_req(mpc_debug_halt_req_sync),
+    .mpc_debug_run_req (mpc_debug_run_req_sync)
+  );
+  el2_tmr_misc el2_tmr_misc_u (
+    .*,
+    .nmi_int  (nmi_int_sync),
+    .timer_int(timer_int_sync),
+    .soft_int (soft_int_sync)
+  );
   el2_tmr_boot_configuration el2_tmr_boot_configuration_u (
     .core_active_i({core_active_0, core_active_1, core_active_2}),
     .core_active_o(core_active),
@@ -1231,7 +1273,7 @@ module el2_tmr_complex
       .dma_pending(dma_axi_pending),
       .clear_external_flag(tmr_fault_clr),
       .sync_rst_l(sync_rst_l),
-      .gate_outputs(tmr_output_inhibit),
+      .gate_outputs(recovery_output_inhibit),
       .pending(tmr_recovery_pending),
       .fatal_err(recovery_fault)
   );

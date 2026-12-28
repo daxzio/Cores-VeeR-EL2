@@ -307,7 +307,7 @@ import el2_pkg::*;
    logic         clk_override, e4e5_int_clk, nmi_fir_type, nmi_lsu_load_type, nmi_lsu_store_type, nmi_int_detected_f, nmi_lsu_load_type_f,
                  nmi_lsu_store_type_f, allow_dbg_halt_csr_write, dbg_cmd_done_ns, i_cpu_run_req_d1_raw, debug_mode_status, lsu_single_ecc_error_r_d1,
                  sel_npc_r, sel_npc_resume, ce_int,
-                 nmi_in_debug_mode, dpc_capture_npc, dpc_capture_pc, tdata_load, tdata_opcode, tdata_action, perfcnt_halted, tdata_chain,
+                 nmi_in_debug_mode, dpc_capture_npc, dpc_capture_pc, tdata_load, tdata_opcode, tdata_action, perfcnt_halted, perfcnt_dbg_halted, tdata_chain,
                  tdata_kill_write;
 
 
@@ -577,11 +577,17 @@ import el2_pkg::*;
 
    assign clk_override = dec_tlu_dec_clk_override;
 
+`ifndef RV_TRIPLE_MODULAR_REDUNDANCY_ENABLE
    // Async inputs to the core have to be sync'd to the core clock.
    rvsyncss #(7) syncro_ff(.*,
                            .clk(free_clk),
                            .din ({nmi_int,      timer_int,      soft_int,      i_cpu_halt_req,      i_cpu_run_req,      mpc_debug_halt_req,          mpc_debug_run_req}),
                            .dout({nmi_int_sync, timer_int_sync, soft_int_sync, i_cpu_halt_req_sync, i_cpu_run_req_sync, mpc_debug_halt_req_sync_raw, mpc_debug_run_req_sync}));
+`else
+   // Inputs synchronized on the TMR complex level
+   assign {nmi_int_sync, timer_int_sync, soft_int_sync, i_cpu_halt_req_sync, i_cpu_run_req_sync, mpc_debug_halt_req_sync_raw, mpc_debug_run_req_sync} =
+     {nmi_int, timer_int, soft_int, i_cpu_halt_req, i_cpu_run_req, mpc_debug_halt_req, mpc_debug_run_req};
+`endif
 
    // for CSRs that have inpipe writes only
 
@@ -2812,8 +2818,10 @@ else
 `endif
    end
 
-   assign perfcnt_halted = ((dec_tlu_dbg_halted & dcsr[DCSR_STOPC]) | dec_tlu_pmu_fw_halted);
-   assign perfcnt_during_sleep[3:0] = {4{~(dec_tlu_dbg_halted & dcsr[DCSR_STOPC])}} & {mhpme_vec[3][9],mhpme_vec[2][9],mhpme_vec[1][9],mhpme_vec[0][9]};
+   // Stop in debug halt with MCYCLE_STOP_MPC_DEBUG_HALT config set (required by TMR recovery)
+   assign perfcnt_dbg_halted = dec_tlu_dbg_halted & (dcsr[DCSR_STOPC] | pt.MCYCLE_STOP_MPC_DEBUG_HALT);
+   assign perfcnt_halted = perfcnt_dbg_halted | dec_tlu_pmu_fw_halted;
+   assign perfcnt_during_sleep[3:0] = {4{~perfcnt_dbg_halted}} & {mhpme_vec[3][9],mhpme_vec[2][9],mhpme_vec[1][9],mhpme_vec[0][9]};
 
    assign dec_tlu_perfcnt0 = mhpmc_inc_r_d1[0] & ~(perfcnt_halted_d1 & ~perfcnt_during_sleep[0]);
    assign dec_tlu_perfcnt1 = mhpmc_inc_r_d1[1] & ~(perfcnt_halted_d1 & ~perfcnt_during_sleep[1]);
